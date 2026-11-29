@@ -2,7 +2,7 @@
 
 自动从不同渠道收集、整理任务的个人任务智能体。
 
-> 当前状态：M1 本地核心已可用（CLI + SQLite + 事件日志），会话文本导入已支持；任务自动抽取在 M2。详见 [需求说明](docs/requirements.md) 与 [架构设计](docs/architecture.md)。
+> 当前状态：M2 抽取已可用（DeepSeek LLM + 规则兜底），导入会话即可生成任务并关联来源；下一步 M3 增量更新。
 
 ## 目标
 
@@ -68,7 +68,7 @@ flowchart LR
 
 - **M0 仓库与设计**：初始化仓库，需求与架构文档（已完成）。
 - **M1 本地核心**：任务模型、SQLite 存储、CLI 增删改查、状态流转、事件日志、通用文本导入（已完成）。
-- **M2 会话抽取**：从导入的会话中抽取任务（规则优先，LLM 增强），任务关联来源会话。
+- **M2 会话抽取**：DeepSeek LLM 抽取 + 规则兜底，任务关联来源会话，重复抽取幂等（已完成）。
 - **M3 增量更新**：会话追加内容后更新任务，事件留痕与字段锁定。
 - **M4 执行会话**：一键执行任务，支持同一任务多个执行会话与交互记录。
 - **M5 渠道与移动端**：微信自动接入（视合规路线）、邮件等渠道，手机端管理。
@@ -93,12 +93,15 @@ uv run todo list
 导入会话文本（格式见 [examples/chat-sample.txt](examples/chat-sample.txt)）：
 
 ```powershell
+# 导入并立即抽取（默认先预览确认；加 --yes 直接创建）
+uv run todo import examples/chat-sample.txt --extract
+
+# 或先导入，再单独抽取
 uv run todo import examples/chat-sample.txt
-uv run todo conversations
-uv run todo conversation <会话ID>
+uv run todo extract <会话ID>
 ```
 
-> 注意：当前导入只保存会话与消息，**不会自动生成任务**；抽取能力在 M2 接入。
+> 抽取默认使用 DeepSeek；未配置密钥或调用失败时自动回退规则抽取，可用 `--engine llm|rules` 强制指定。
 
 常用命令：
 
@@ -106,11 +109,12 @@ uv run todo conversation <会话ID>
 | --- | --- |
 | `todo add "标题" [-d 描述] [-p P0-P3] [--due 时间] [-t 标签]` | 创建任务 |
 | `todo list [-s 状态] [--all] [--deleted]` | 列出任务 |
-| `todo show <ID> [--events]` | 查看详情与事件日志 |
+| `todo show <ID> [--events]` | 查看详情、来源会话与事件日志 |
 | `todo edit <ID> ...` | 编辑任务（人工改动的字段会被锁定） |
 | `todo done` / `drop` / `reopen` `<ID>` | 状态流转 |
 | `todo delete <ID> [--yes]` | 软删除 |
-| `todo import <文件>` | 导入文本会话 |
+| `todo import <文件> [--extract] [--engine ...]` | 导入文本会话，可选立即抽取 |
+| `todo extract <会话ID> [--engine auto\|llm\|rules] [--yes]` | 从会话抽取任务 |
 | `todo conversations` / `conversation <ID>` | 查看来源会话 |
 
 默认数据库为 `data/tasks.db`，可用 `--db` 或环境变量 `TODOLIST_DB_PATH` 覆盖。
@@ -121,6 +125,12 @@ uv run todo conversation <会话ID>
 uv run pytest
 uv run ruff check src tests
 ```
+
+## LLM 配置
+
+默认使用 DeepSeek（OpenAI 兼容接口）。复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`；也支持通用的 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`。没有密钥时自动回退规则抽取，不影响导入与手工任务。
+
+`.env` 已被 `.gitignore` 忽略，不要把真实密钥提交到仓库。
 
 ## 隐私与安全
 

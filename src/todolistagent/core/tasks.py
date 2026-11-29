@@ -161,6 +161,56 @@ class TaskService:
         ).fetchall()
         return {row["field"] for row in rows}
 
+    def link_source(
+        self,
+        task_id: str,
+        conversation_id: str,
+        *,
+        role: str = "primary",
+        evidence_message_id: str | None = None,
+        confidence: float | None = None,
+    ) -> None:
+        """把任务关联到来源会话；同一任务与会话只保留一条关联。"""
+        task = self.get(task_id, include_deleted=True)
+        conversation = self.conn.execute(
+            "SELECT id FROM conversations WHERE id = ?", (conversation_id,)
+        ).fetchone()
+        if conversation is None:
+            raise TaskError(f"找不到会话：{conversation_id}")
+        if evidence_message_id:
+            message = self.conn.execute(
+                "SELECT id FROM messages WHERE id = ? AND conversation_id = ?",
+                (evidence_message_id, conversation_id),
+            ).fetchone()
+            if message is None:
+                evidence_message_id = None
+        self.conn.execute(
+            "INSERT OR REPLACE INTO task_sources("
+            " task_id, conversation_id, role, evidence_message_id, confidence, created_at"
+            ") VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                task.id,
+                conversation_id,
+                role,
+                evidence_message_id,
+                confidence,
+                to_db(now()),
+            ),
+        )
+        self.conn.commit()
+
+    def sources_for(self, task_id: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT s.conversation_id, s.role, s.evidence_message_id, s.confidence,"
+            " c.title, ch.kind"
+            " FROM task_sources s"
+            " JOIN conversations c ON c.id = s.conversation_id"
+            " JOIN channels ch ON ch.id = c.channel_id"
+            " WHERE s.task_id = ? ORDER BY s.created_at",
+            (task_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
     # ------------------------------------------------------------------ 更新
 
     def update(

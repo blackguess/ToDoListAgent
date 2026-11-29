@@ -23,6 +23,8 @@ from todolistagent.core.conversations import (
 )
 from todolistagent.core.models import STATUS_LABELS, Priority, Status
 from todolistagent.core.tasks import TaskError, TaskService
+from todolistagent.extraction.service import apply_extraction, extract_conversation
+from todolistagent.llm import load_env_file
 from todolistagent.store.db import open_db
 from todolistagent.util import format_datetime, from_db, parse_datetime
 
@@ -63,6 +65,7 @@ def main(
         help="显示版本后退出",
     ),
 ) -> None:
+    load_env_file()
     ctx.obj = db
 
 
@@ -208,6 +211,7 @@ def show_cmd(
         service = TaskService(conn)
         task = service.resolve(task_ref)
         event_list = service.events(task.id) if events else []
+        sources = service.sources_for(task.id)
 
     console.print(f"[bold]{task.id}[/bold]  {escape(task.title)}")
     console.print(
@@ -218,6 +222,12 @@ def show_cmd(
         f"   负责人：{task.assignee or '-'}"
     )
     console.print(f"标签：{', '.join(task.tags) or '-'}")
+    if sources:
+        console.print("来源会话：")
+        for source in sources:
+            console.print(
+                f"  {source['conversation_id']}  {escape(source['title'])}（{source['kind']}）"
+            )
     console.print(
         f"创建：{format_datetime(task.created_at)}（{task.created_by}）"
         f"   更新：{format_datetime(task.updated_at)}   rev {task.revision}"
@@ -345,6 +355,18 @@ def events_cmd(
     _print_events(events)
 
 
+@app.command("extract")
+def extract_cmd(
+    ctx: typer.Context,
+    conversation_ref: str = typer.Argument(..., help="会话 ID 或唯一前缀"),
+    engine: str = typer.Option("auto", "--engine", "-e", help="抽取引擎：auto / llm / rules"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="跳过确认直接创建"),
+) -> None:
+    """从会话中抽取任务（默认先预览再确认）。"""
+    with _errors(), _connection(ctx) as conn:
+        _run_extraction(conn, conversation_ref, engine=engine, yes=yes)
+
+
 @app.command("import")
 def import_cmd(
     ctx: typer.Context,
@@ -355,13 +377,58 @@ def import_cmd(
     external_id: str | None = typer.Option(
         None, "--external-id", help="会话外部 ID；同一会话重复导入时保持一致"
     ),
+    extract: bool = typer.Option(False, "--extract", help="导入后立即抽取任务"),
+    engine: str = typer.Option("auto", "--engine", "-e", help="抽取引擎：auto / llm / rules"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="抽取时跳过确认"),
 ) -> None:
     """导入文本会话（通用格式，不针对特定渠道）。"""
     with _errors(), _connection(ctx) as conn:
         result = import_text_file(conn, path, title=title, external_id=external_id)
-    console.print(
-        f"会话 {result.conversation_id}：新增 {result.added} 条消息，跳过 {result.skipped} 条重复。"
-    )
+        console.print(
+            f"会话 {result.conversation_id}：新增 {result.added} 条消息，"
+            f"跳过 {result.skipped} 条重复。"
+        )
+        if extract:
+            _run_extraction(conn, result.conversation_id, engine=engine, yes=yes)
+
+
+def _run_extraction(
+    conn: sqlite3.Connection,
+    conversation_ref: str,
+    *,
+    engine: str,
+    yes: bool,
+) -> None:
+    run = extract_conversation(conn, conversation_ref, engine=engine)
+    for warning in run.warnings:
+        err_console.print(f"[yellow]提示：[/yellow]{warning}")
+
+    if run.proposals:
+        table = Table(show_header=True, header_style="bold")
+        table.add_column("标题")
+        table.add_column("截止", no_wrap=True)
+        table.add_column("优先级", justify="center", no_wrap=True)
+        table.add_column("置信度", justify="right")
+        table.add_column("依据", no_wrap=True)
+        for proposal in run.proposals:
+            table.add_row(
+                escape(proposal.title),
+                format_datetime(proposal.due_at, date_only_if_midnight=True),
+                proposal.priority or "-",
+                f"{proposal.confidence:.2f}",
+                ",".join(proposal.evidence[:2]) or "-",
+            )
+        console.print(table)
+
+    if run.duplicates:
+        console.print(f"跳过 {len(run.duplicates)} 条已存在任务。")
+    if not run.proposals:
+        console.print("没有抽取到新任务。")
+        return
+    if not yes:
+        typer.confirm(f"创建这 {len(run.proposals)} 条任务？", abort=True)
+    created = apply_extraction(conn, run.conversation_id, run.proposals)
+    console.print("已创建：" + "，".join(task.id for task in created))
 
 
 @app.command("conversations")

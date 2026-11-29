@@ -56,6 +56,25 @@ def test_import_conversation_cli(workdir):
     assert "产品讨论" in result.output
 
 
+def test_import_extract_with_rules(workdir):
+    source = workdir / "chat.txt"
+    source.write_text(
+        "# 会话: 项目群\n[2026-11-25 10:00] 张三: 周五前把方案发我\n",
+        encoding="utf-8",
+    )
+
+    result = invoke(workdir, "import", str(source), "--extract", "--engine", "rules", "--yes")
+    assert result.exit_code == 0, result.output
+    assert "已创建" in result.output
+
+    result = invoke(workdir, "list")
+    assert "方案" in result.output
+
+    task_id = _first_task_id(workdir)
+    result = invoke(workdir, "show", task_id)
+    assert "来源会话" in result.output
+
+
 def test_delete_requires_confirmation(workdir):
     invoke(workdir, "add", "要删除的任务")
     task_id = _first_task_id(workdir)

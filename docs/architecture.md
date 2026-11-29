@@ -103,33 +103,45 @@ stateDiagram-v2
 4. 结束写 `ended_at`，可选地把结论回写任务（描述、状态），并记录 `task_event`。
 5. 同一任务可再次执行，产生新会话；历史会话只读保留。
 
-## 模块划分（规划）
+## 任务抽取（M2）
+
+1. **选择引擎**：`auto` 优先用 LLM（默认 DeepSeek，OpenAI 兼容）；没有密钥或调用失败时回退规则抽取。`llm` / `rules` 可强制指定。
+2. **输入**：会话标题、消息列表（消息 id、时间、发言人、内容）和当前时间。相对时间由模型按当前时间换算。
+3. **输出**：JSON 数组，每条包含 `title`、`description`、`due_at`、`priority`、`assignee`、`evidence`、`confidence`。
+4. **校验**：`evidence` 必须是本会话真实消息 id；优先级限制在 P0–P3；置信度截断到 0–1；空标题丢弃。
+5. **去重**：同一会话已有关联任务时，按「标题归一化相等」或「证据消息重叠」判定为重复，跳过创建。
+6. **落库**：`created_by=agent` 创建任务，并在 `task_sources` 记录会话、证据消息与置信度；人工确认后才写入。
+
+## 模块划分
 
 ```text
 src/todolistagent/
-├── cli.py              # 命令行入口：task / conversation / run
+├── cli.py              # 命令行入口
+├── llm.py              # DeepSeek / OpenAI 兼容客户端
 ├── core/
 │   ├── models.py       # 领域对象与状态机
-│   ├── tasks.py        # 任务 CRUD、字段合并、锁定
-│   └── events.py       # 事件日志
+│   ├── tasks.py        # 任务 CRUD、字段合并、锁定、来源关联
+│   ├── events.py       # 事件日志
+│   └── conversations.py
 ├── channels/
 │   ├── base.py         # 适配器接口：fetch / normalize
-│   ├── generic.py      # 通用文本导入（MVP）
-│   └── wechat_localdb.py  # 预留：本地库只读（默认关闭，需显式启用）
+│   └── generic.py      # 通用文本导入（MVP）
 ├── extraction/
-│   ├── rules.py        # 规则抽取（时间、关键词）
-│   └── llm.py          # LLM 抽取与合并建议
+│   ├── models.py       # ExtractedTask / ExtractionRun
+│   ├── prompt.py       # 提示词构造
+│   ├── llm_extractor.py
+│   ├── rules.py        # 规则兜底（关键词 + 日期解析）
+│   └── service.py      # 引擎选择、校验、去重、落库
 ├── store/
-│   ├── db.py           # SQLite 连接与迁移
+│   ├── db.py
 │   └── schema.sql
-└── agent/
-    ├── runner.py       # 执行会话循环
-    └── tools/          # 工具注册
+└── agent/              # M4 规划：执行会话
 ```
 
 ## 安全与隐私
 
 - 密钥只从环境变量/本地 `.env` 读取，`.env` 不入库。
+- 启用云端 LLM 时，会话文本会发送给服务商（默认 DeepSeek）；可改用 `--engine rules` 避免上传。
 - 调用云端 LLM 前可配置脱敏规则（手机号、身份证、银行卡等）。
 - 日志默认脱敏，不记录消息全文；`raw` 字段仅本地保存。
 - 数据库文件与导出文件不提交 Git。
@@ -138,6 +150,6 @@ src/todolistagent/
 
 - [x] 微信接入：第一版只做通用文本导入（见 [ADR-0001](decisions/0001-wechat-ingestion.md)）。
 - [x] 技术栈：Python 3.12 + SQLite + Typer。
-- [ ] LLM 供应商与调用方式（OpenAI 兼容 / 本地模型）。
-- [ ] 抽取结果的置信度阈值与确认交互形式。
+- [x] LLM：DeepSeek（OpenAI 兼容），无密钥时规则兜底。
+- [ ] 抽取结果的置信度阈值（当前全部预览确认，未按分数过滤）。
 - [ ] 手机端形态：本地 Web UI + 局域网访问，还是后续做同步服务。
