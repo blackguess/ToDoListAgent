@@ -2,7 +2,7 @@
 
 自动从不同渠道收集、整理任务的个人任务智能体。
 
-> 当前状态：需求与架构设计已完成（v0.2），尚未开始编码。详见 [需求说明](docs/requirements.md) 与 [架构设计](docs/architecture.md)。
+> 当前状态：M1 本地核心已可用（CLI + SQLite + 事件日志），会话文本导入已支持；任务自动抽取在 M2。详见 [需求说明](docs/requirements.md) 与 [架构设计](docs/architecture.md)。
 
 ## 目标
 
@@ -19,7 +19,7 @@
 
 | 渠道 | 采集方式 | 状态 |
 | --- | --- | --- |
-| 微信 | 手动粘贴 / 导入聊天记录（MVP）；自动读取待评估 | 优先 |
+| 微信 | 通用文本导入（用户自行整理/导出，MVP 已实现基础版） | 已支持 |
 | 邮件（IMAP） | 定时轮询 + 规则/LLM 提取 | 计划中 |
 | 即时消息（飞书/企业微信/Slack/Telegram） | 机器人事件或 Webhook | 计划中 |
 | GitHub | Issue / PR / Review 请求 | 计划中 |
@@ -43,32 +43,84 @@ flowchart LR
 
 更多设计细节见 [docs/architecture.md](docs/architecture.md)。
 
-## 仓库结构（规划）
+## 仓库结构
 
 ```text
 .
 ├── README.md
 ├── docs/
-│   ├── requirements.md      # 需求说明与 MVP 范围
-│   └── architecture.md      # 架构、数据模型与流程
-├── src/                     # 后续实现（尚未创建）
-├── tests/                   # 后续测试（尚未创建）
-├── .env.example             # 环境变量占位
-└── .gitignore
+│   ├── requirements.md          # 需求说明与 MVP 范围
+│   ├── architecture.md          # 架构、数据模型与流程
+│   └── decisions/               # 架构决策记录（ADR）
+├── examples/
+│   └── chat-sample.txt          # 可导入的会话文本示例
+├── src/todolistagent/
+│   ├── cli.py                   # Typer 命令行入口
+│   ├── core/                    # 任务、状态机、事件、会话
+│   ├── channels/                # 渠道适配器（generic 通用文本导入）
+│   └── store/                   # SQLite schema 与连接
+├── tests/                       # pytest 测试
+├── pyproject.toml
+└── .env.example
 ```
 
 ## 路线图
 
 - **M0 仓库与设计**：初始化仓库，需求与架构文档（已完成）。
-- **M1 本地核心**：任务模型、SQLite 存储、CLI 增删改查与状态流转。
-- **M2 会话导入与抽取**：导入微信聊天记录，规则/LLM 抽取生成任务。
+- **M1 本地核心**：任务模型、SQLite 存储、CLI 增删改查、状态流转、事件日志、通用文本导入（已完成）。
+- **M2 会话抽取**：从导入的会话中抽取任务（规则优先，LLM 增强），任务关联来源会话。
 - **M3 增量更新**：会话追加内容后更新任务，事件留痕与字段锁定。
 - **M4 执行会话**：一键执行任务，支持同一任务多个执行会话与交互记录。
 - **M5 渠道与移动端**：微信自动接入（视合规路线）、邮件等渠道，手机端管理。
 
-## 开发环境
+## 快速开始
 
-技术栈尚未最终确定，倾向 Python 3.12（本机已安装）。确定后会在本节补充安装与运行方式。
+需要 Python 3.12 与 [uv](https://docs.astral.sh/uv/)。在当前受限环境里，uv 缓存需要放在仓库内：
+
+```powershell
+$env:UV_CACHE_DIR = ".uv-cache"
+uv sync
+```
+
+初始化并创建第一条任务：
+
+```powershell
+uv run todo init
+uv run todo add "准备周会材料" --due "2026-12-01 18:00" -p P1 -t 工作
+uv run todo list
+```
+
+导入会话文本（格式见 [examples/chat-sample.txt](examples/chat-sample.txt)）：
+
+```powershell
+uv run todo import examples/chat-sample.txt
+uv run todo conversations
+uv run todo conversation <会话ID>
+```
+
+> 注意：当前导入只保存会话与消息，**不会自动生成任务**；抽取能力在 M2 接入。
+
+常用命令：
+
+| 命令 | 说明 |
+| --- | --- |
+| `todo add "标题" [-d 描述] [-p P0-P3] [--due 时间] [-t 标签]` | 创建任务 |
+| `todo list [-s 状态] [--all] [--deleted]` | 列出任务 |
+| `todo show <ID> [--events]` | 查看详情与事件日志 |
+| `todo edit <ID> ...` | 编辑任务（人工改动的字段会被锁定） |
+| `todo done` / `drop` / `reopen` `<ID>` | 状态流转 |
+| `todo delete <ID> [--yes]` | 软删除 |
+| `todo import <文件>` | 导入文本会话 |
+| `todo conversations` / `conversation <ID>` | 查看来源会话 |
+
+默认数据库为 `data/tasks.db`，可用 `--db` 或环境变量 `TODOLIST_DB_PATH` 覆盖。
+
+运行测试与检查：
+
+```powershell
+uv run pytest
+uv run ruff check src tests
+```
 
 ## 隐私与安全
 
@@ -80,3 +132,4 @@ flowchart LR
 
 - [需求说明](docs/requirements.md)
 - [架构设计](docs/architecture.md)
+- [ADR-0001：微信接入先做通用导入](docs/decisions/0001-wechat-ingestion.md)

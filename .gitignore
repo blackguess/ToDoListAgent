@@ -29,6 +29,14 @@ data/
 *.sqlite
 *.sqlite3
 
+# 工具缓存与临时目录
+.uv-cache/
+.ruff_cache/
+.test-tmp/
+.pytest-tmp/
+pytest-cache-files-*/
+.pytest-out.txt
+
 # 日志与临时文件
 *.log
 tmp/

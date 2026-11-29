@@ -114,8 +114,8 @@ src/todolistagent/
 │   └── events.py       # 事件日志
 ├── channels/
 │   ├── base.py         # 适配器接口：fetch / normalize
-│   ├── paste.py        # 手动粘贴/文件导入（MVP）
-│   └── wechat.py       # 微信适配器（路线待定）
+│   ├── generic.py      # 通用文本导入（MVP）
+│   └── wechat_localdb.py  # 预留：本地库只读（默认关闭，需显式启用）
 ├── extraction/
 │   ├── rules.py        # 规则抽取（时间、关键词）
 │   └── llm.py          # LLM 抽取与合并建议
@@ -136,8 +136,8 @@ src/todolistagent/
 
 ## 待定问题
 
-- [ ] 微信接入路线（见 requirements.md 对比表）。
-- [ ] 技术栈与依赖管理（倾向 Python 3.12 + SQLite + Typer）。
+- [x] 微信接入：第一版只做通用文本导入（见 [ADR-0001](decisions/0001-wechat-ingestion.md)）。
+- [x] 技术栈：Python 3.12 + SQLite + Typer。
 - [ ] LLM 供应商与调用方式（OpenAI 兼容 / 本地模型）。
 - [ ] 抽取结果的置信度阈值与确认交互形式。
 - [ ] 手机端形态：本地 Web UI + 局域网访问，还是后续做同步服务。
