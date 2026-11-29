@@ -1,80 +1,143 @@
-# 架构设计（草案）
+# 架构设计（草案 v0.2）
 
-本文档记录 ToDoListAgent 的初始设计。实现过程中如有调整，请同步更新这里，避免文档与代码脱节。
+本文档记录 ToDoListAgent 的设计。实现过程中如有调整，请同步更新，避免文档与代码脱节。
+需求背景见 [requirements.md](requirements.md)。
 
 ## 设计原则
 
-1. **渠道可插拔**：新增来源只需实现一个适配器，不改动核心流程。
-2. **先只读，后写入**：采集默认只读；任何对外部系统的写操作（建日程、发消息）都要显式开启并确认。
-3. **可追溯**：每条任务保留来源与原始内容引用，便于回看上下文。
-4. **本地优先**：任务数据默认存本地，密钥不入库。
-5. **人工兜底**：LLM 的提取和合并结果允许修正，不追求全自动。
+1. **会话是任务的一等来源**：任务不是凭空出现的记录，而是从一条或多条会话中抽取出来的，且始终保留回溯链路。
+2. **事件驱动更新**：会话新增消息 → 只处理增量 → 生成变更建议 → 应用到任务并留痕。
+3. **渠道可插拔**：新增来源只需实现适配器，不改核心流程。
+4. **人工优先**：手动改过的字段不被自动更新覆盖；破坏性动作默认确认。
+5. **本地优先**：单文件 SQLite，密钥与数据默认不出本机。
+6. **可追溯**：任务、状态、执行会话均有事件日志。
 
-## 数据流
+## 领域模型
 
-```text
-采集 (fetch) → 归一化 (normalize) → 去重/合并 (dedupe) → 存储 (store)
-      → 整理 (classify/prioritize) → 输出 (digest/remind) → 人工确认
+```mermaid
+erDiagram
+    CHANNEL ||--o{ CONVERSATION : contains
+    CONVERSATION ||--o{ MESSAGE : has
+    CONVERSATION ||--o{ TASK_SOURCE : referenced_by
+    TASK ||--o{ TASK_SOURCE : comes_from
+    TASK ||--o{ SESSION : executed_in
+    SESSION ||--o{ SESSION_MESSAGE : records
+    TASK ||--o{ TASK_EVENT : logs
+
+    CHANNEL { string id string kind }
+    CONVERSATION { string id string external_id string title }
+    MESSAGE { string id string sender text content datetime sent_at }
+    TASK { string id string title string status datetime due_at int revision }
+    TASK_SOURCE { string task_id string conversation_id string role }
+    SESSION { string id string task_id string status }
+    SESSION_MESSAGE { string id string session_id string role text content }
+    TASK_EVENT { string id string task_id string type json payload }
 ```
 
-## 任务模型
+关键点：
 
-最小字段集（后续按需扩展）：
+- **任务 ↔ 会话是多对多**（`task_sources`），支持「一件事在多个会话里讨论」。
+- **执行会话与来源会话分开**：`conversations` 是信息来源，`sessions` 是 agent 执行记录，避免混淆。
+- **消息原样保存**，抽取结果另存为任务字段，便于重新抽取。
 
-| 字段 | 类型 | 说明 |
+## 任务状态机
+
+```mermaid
+stateDiagram-v2
+    [*] --> inbox
+    inbox --> todo
+    todo --> doing
+    doing --> done
+    doing --> todo
+    todo --> dropped
+    inbox --> dropped
+    done --> todo : 重新打开
+    dropped --> todo : 重新打开
+```
+
+- 状态变更来源：用户手动、会话内容推断、执行会话结束。
+- 默认策略：`inbox → todo` 可自动；进入 `done` / `dropped` 需确认（可配置）。
+- 每次变更写 `task_events`，记录 actor（`user` / `agent` / `import`）与依据。
+
+## 数据表（初版）
+
+| 表 | 关键字段 | 说明 |
 | --- | --- | --- |
-| `id` | string | 内部唯一 ID |
-| `title` | string | 任务标题 |
-| `description` | string | 详情，可为空 |
-| `source` | string | 来源渠道标识，如 `email`、`github` |
-| `source_ref` | string | 来源内唯一标识，用于去重，如邮件 Message-ID |
-| `source_url` | string | 可回跳的原始链接 |
-| `status` | enum | `inbox` / `todo` / `doing` / `done` / `dropped` |
-| `priority` | enum | `P0`–`P3`，默认由规则或 LLM 推断 |
-| `due_at` | datetime | 截止时间，可为空 |
-| `tags` | string[] | 标签 |
-| `assignee` | string | 关联人，可为空 |
-| `created_at` / `updated_at` | datetime | 时间戳 |
-| `raw` | json | 原始 payload 摘要，便于排查 |
+| `channels` | `id`, `kind`, `name`, `config` | 渠道定义，`config` 为 JSON |
+| `conversations` | `id`, `channel_id`, `external_id`, `title`, `participants`, `last_synced_at` | 来源会话，`(channel_id, external_id)` 唯一 |
+| `messages` | `id`, `conversation_id`, `external_id`, `sender`, `content`, `sent_at`, `raw` | 原始消息，`(conversation_id, external_id)` 唯一 |
+| `tasks` | `id`, `title`, `description`, `status`, `priority`, `due_at`, `assignee`, `revision`, `created_by`, `created_at`, `updated_at` | 任务主体；`revision` 每次实质更新 +1 |
+| `task_sources` | `task_id`, `conversation_id`, `role`, `evidence_message_id`, `confidence` | 任务与来源会话的关联 |
+| `task_field_locks` | `task_id`, `field`, `locked_by`, `locked_at` | 人工锁定字段，自动更新跳过 |
+| `sessions` | `id`, `task_id`, `title`, `status`, `started_at`, `ended_at` | 执行会话，一个任务可多个 |
+| `session_messages` | `id`, `session_id`, `role`, `content`, `tool_name`, `tool_payload`, `created_at` | 交互记录（含工具调用） |
+| `task_events` | `id`, `task_id`, `type`, `actor`, `payload`, `created_at` | 事件日志：创建/字段变更/状态变更/合并/删除/执行 |
 
-## 渠道适配器接口（约定）
+索引：`tasks(status, due_at)`、`messages(conversation_id, sent_at)`、`task_events(task_id, created_at)`。
 
-每个适配器至少提供两个能力：
+## 采集与更新流程
 
-- `fetch(since)`：拉取自上次同步以来的候选项，返回原始条目。
-- `normalize(item)`：把原始条目转换为任务模型（或标记为「不是任务」）。
+```text
+导入/同步会话
+  → 保存新消息（按 external_id 幂等）
+  → 对受影响的会话做增量抽取（只喂新消息 + 任务摘要）
+  → 匹配已有任务（source_ref / 语义相似）
+  → 生成变更建议（新增字段、修改字段、状态流转）
+  → 应用策略：人工锁定字段跳过；破坏性变更需确认
+  → 写任务新版本 + task_event
+```
 
-适配器只负责渠道细节，不做去重和优先级判断；这些由核心流程统一处理。
+**更新语义**：
 
-## 去重与合并策略
+- 只增不改：新消息只补充信息时，追加描述或标签，不覆盖人工内容。
+- 字段冲突：以 `task_field_locks` 为准；未锁定字段取更高置信度的推断。
+- 删除：会话撤回或用户要求删除时，软删除任务并保留事件，支持恢复。
 
-1. **精确去重**：`(source, source_ref)` 唯一，重复拉取不会产生新任务。
-2. **跨渠道合并**：标题/链接/参与人高度相似时提示合并，保留主记录并关联其他来源。
-3. **人工确认**：自动合并仅在置信度高时执行，其余进入待确认列表。
+**为什么只做增量**：会话可能很长，全量重抽成本高且容易产生漂移；增量 + 已有摘要更稳定。
 
-## Agent 整理流程
+## 执行会话（一键执行）
 
-1. 规则初筛：明显的通知、营销邮件直接丢弃。
-2. LLM 提取：从正文中抽取标题、截止时间、优先级、关联人。
-3. 排序：按截止时间、优先级、来源紧迫度打分。
-4. 简报：每日生成「今天要做什么」，包含逾期与即将到期项。
-5. 确认：输出的外部动作先展示，确认后再执行。
+1. 用户选择任务执行，创建 `session`（状态 `running`）。
+2. agent 读取任务、来源会话、历史执行记录作为上下文。
+3. 每轮交互写入 `session_messages`，工具调用记录参数与结果摘要。
+4. 结束写 `ended_at`，可选地把结论回写任务（描述、状态），并记录 `task_event`。
+5. 同一任务可再次执行，产生新会话；历史会话只读保留。
 
-## 存储
+## 模块划分（规划）
 
-初期使用 SQLite 单文件数据库，便于本地运行和备份。任务表与来源表分离，`raw` 字段保存原始摘要。后续数据量或并发需求上升时再考虑迁移。
+```text
+src/todolistagent/
+├── cli.py              # 命令行入口：task / conversation / run
+├── core/
+│   ├── models.py       # 领域对象与状态机
+│   ├── tasks.py        # 任务 CRUD、字段合并、锁定
+│   └── events.py       # 事件日志
+├── channels/
+│   ├── base.py         # 适配器接口：fetch / normalize
+│   ├── paste.py        # 手动粘贴/文件导入（MVP）
+│   └── wechat.py       # 微信适配器（路线待定）
+├── extraction/
+│   ├── rules.py        # 规则抽取（时间、关键词）
+│   └── llm.py          # LLM 抽取与合并建议
+├── store/
+│   ├── db.py           # SQLite 连接与迁移
+│   └── schema.sql
+└── agent/
+    ├── runner.py       # 执行会话循环
+    └── tools/          # 工具注册
+```
 
 ## 安全与隐私
 
-- 凭据只从环境变量/本地配置读取，`.env` 不入库。
-- OAuth 授权优先使用最小 scope；只读能力与写能力分开授权。
-- 日志默认脱敏，不记录邮件正文与 Token。
-- 本地数据库文件不提交到 Git。
+- 密钥只从环境变量/本地 `.env` 读取，`.env` 不入库。
+- 调用云端 LLM 前可配置脱敏规则（手机号、身份证、银行卡等）。
+- 日志默认脱敏，不记录消息全文；`raw` 字段仅本地保存。
+- 数据库文件与导出文件不提交 Git。
 
 ## 待定问题
 
-- [ ] 技术栈与依赖管理方式（Python + uv / poetry / pip）。
-- [ ] 首个接入渠道（邮件 vs GitHub）。
-- [ ] LLM 供应商与调用方式（本地模型 / 云端 API）。
-- [ ] 输出形态：CLI、每日邮件、IM 机器人消息，还是 Web 面板。
-- [ ] 多用户支持：先做单用户，还是从一开始就考虑多用户隔离。
+- [ ] 微信接入路线（见 requirements.md 对比表）。
+- [ ] 技术栈与依赖管理（倾向 Python 3.12 + SQLite + Typer）。
+- [ ] LLM 供应商与调用方式（OpenAI 兼容 / 本地模型）。
+- [ ] 抽取结果的置信度阈值与确认交互形式。
+- [ ] 手机端形态：本地 Web UI + 局域网访问，还是后续做同步服务。
