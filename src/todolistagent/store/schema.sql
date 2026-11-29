@@ -110,3 +110,19 @@ CREATE TABLE IF NOT EXISTS task_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_events(task_id, created_at);
+
+CREATE TABLE IF NOT EXISTS extracted_messages (
+    message_id      TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    extracted_at    TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_extracted_messages_conversation
+    ON extracted_messages(conversation_id);
+
+CREATE TABLE IF NOT EXISTS task_evidence (
+    task_id    TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (task_id, message_id)
+);

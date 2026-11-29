@@ -1,6 +1,6 @@
 import pytest
 
-from todolistagent.extraction.llm_extractor import parse_tasks
+from todolistagent.extraction.llm_extractor import parse_tasks, parse_updates
 from todolistagent.llm import LLMError
 from todolistagent.util import local_tz
 
@@ -38,3 +38,35 @@ def test_parse_tasks_requires_list():
 
 def test_parse_tasks_empty():
     assert parse_tasks({"tasks": []}, set()) == []
+
+
+def test_parse_updates_filters_unknown_tasks_and_fields():
+    payload = {
+        "tasks": [],
+        "updates": [
+            {
+                "task_id": "tsk_1",
+                "fields": {
+                    "due_at": "2026-12-01T18:00:00+08:00",
+                    "status": "done",
+                    "priority": "P1",
+                    "unknown": "x",
+                },
+                "evidence": ["m1"],
+                "confidence": 0.9,
+            },
+            {"task_id": "tsk_other", "fields": {"title": "越权修改"}},
+            {"task_id": "tsk_1", "fields": {}},
+        ],
+    }
+    updates = parse_updates(payload, {"m1"}, {"tsk_1"})
+
+    assert len(updates) == 1
+    assert updates[0].task_id == "tsk_1"
+    assert updates[0].fields["status"] == "done"
+    assert updates[0].fields["priority"] == "P1"
+    assert "unknown" not in updates[0].fields
+
+
+def test_parse_tasks_tolerates_updates_only_response():
+    assert parse_tasks({"updates": []}, set()) == []

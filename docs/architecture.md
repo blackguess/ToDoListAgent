@@ -72,6 +72,8 @@ stateDiagram-v2
 | `sessions` | `id`, `task_id`, `title`, `status`, `started_at`, `ended_at` | 执行会话，一个任务可多个 |
 | `session_messages` | `id`, `session_id`, `role`, `content`, `tool_name`, `tool_payload`, `created_at` | 交互记录（含工具调用） |
 | `task_events` | `id`, `task_id`, `type`, `actor`, `payload`, `created_at` | 事件日志：创建/字段变更/状态变更/合并/删除/执行 |
+| `extracted_messages` | `message_id`, `conversation_id`, `extracted_at` | 已处理消息，保证增量抽取不重复 |
+| `task_evidence` | `task_id`, `message_id`, `created_at` | 任务的全部证据消息，便于回溯 |
 
 索引：`tasks(status, due_at)`、`messages(conversation_id, sent_at)`、`task_events(task_id, created_at)`。
 
@@ -111,6 +113,17 @@ stateDiagram-v2
 4. **校验**：`evidence` 必须是本会话真实消息 id；优先级限制在 P0–P3；置信度截断到 0–1；空标题丢弃。
 5. **去重**：同一会话已有关联任务时，按「标题归一化相等」或「证据消息重叠」判定为重复，跳过创建。
 6. **落库**：`created_by=agent` 创建任务，并在 `task_sources` 记录会话、证据消息与置信度；人工确认后才写入。
+
+## 增量更新（M3）
+
+- **只处理新消息**：`extracted_messages` 记录已抽取的消息；每次抽取只取未处理消息，避免全量重跑和重复建任务。
+- **带上下文抽取**：提示词会附带本会话已有任务（id、标题、状态、截止、优先级）；模型输出两类结果：
+  - `tasks`：新任务；
+  - `updates`：对已有任务的字段更新（`task_id` + `fields` + `evidence`）。
+- **更新应用**：`TaskService.update(actor="agent")` 跳过人工锁定字段；`status` 走状态机，非法流转只记警告不中断。
+- **变更留痕**：每次真实更新写 `task_updated` 事件（旧值→新值）；证据消息写入 `task_evidence`。
+- **预览安全**：只预览未确认时不会标记消息为已处理，下次仍可重试；确认后才写入标记。
+- **规则兜底**：规则引擎只新增任务，不推断更新；有已有任务时会明确提示。
 
 ## 模块划分
 

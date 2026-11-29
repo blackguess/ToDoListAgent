@@ -8,7 +8,7 @@ from pathlib import Path
 
 from todolistagent.config import resolve_db_path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def connect(path: Path) -> sqlite3.Connection:
@@ -28,11 +28,17 @@ def initialize(conn: sqlite3.Connection) -> None:
     row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
     if row is None:
         conn.execute("INSERT INTO schema_version(version) VALUES (?)", (SCHEMA_VERSION,))
-    elif row["version"] != SCHEMA_VERSION:
-        raise RuntimeError(
-            f"数据库结构版本不匹配：期望 {SCHEMA_VERSION}，实际 {row['version']}。"
-            "请备份后重建，或等待迁移脚本。"
-        )
+    else:
+        current = int(row["version"])
+        if current > SCHEMA_VERSION:
+            raise RuntimeError(
+                f"数据库结构版本比程序新：数据库 {current}，程序 {SCHEMA_VERSION}。"
+                "请升级程序，或备份后重建。"
+            )
+        if current < SCHEMA_VERSION:
+            # 目前的结构变更为新增表，schema.sql 已用 IF NOT EXISTS 补齐；
+            # 后续若涉及改列，需要在这里追加迁移步骤。
+            conn.execute("UPDATE schema_version SET version = ?", (SCHEMA_VERSION,))
     conn.commit()
 
 

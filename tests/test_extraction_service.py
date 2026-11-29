@@ -1,7 +1,7 @@
 from todolistagent.channels.generic import import_conversation, parse_text
 from todolistagent.core.tasks import TaskService
 from todolistagent.extraction.models import ExtractedTask
-from todolistagent.extraction.service import apply_extraction, extract_conversation
+from todolistagent.extraction.service import apply_run, extract_conversation
 from todolistagent.util import parse_datetime
 
 SAMPLE = """# 会话: 测试群
@@ -35,24 +35,26 @@ def test_extract_and_apply_links_source(conn):
     assert len(run.proposals) == 1
     assert run.duplicates == []
 
-    created = apply_extraction(conn, conversation_id, run.proposals)
-    assert len(created) == 1
-    assert created[0].created_by == "agent"
+    result = apply_run(conn, run)
+    assert len(result.created) == 1
+    task = result.created[0]
+    assert task.created_by == "agent"
 
-    sources = TaskService(conn).sources_for(created[0].id)
+    sources = TaskService(conn).sources_for(task.id)
     assert len(sources) == 1
     assert sources[0]["conversation_id"] == conversation_id
     assert sources[0]["title"] == "测试群"
 
 
-def test_second_extract_is_deduped(conn):
+def test_no_new_messages_after_apply(conn):
     conversation_id = _setup(conn)
     first = extract_conversation(conn, conversation_id, extractor=_fake_extractor)
-    apply_extraction(conn, conversation_id, first.proposals)
+    apply_run(conn, first)
 
     second = extract_conversation(conn, conversation_id, extractor=_fake_extractor)
     assert second.proposals == []
-    assert len(second.duplicates) == 1
+    assert second.message_ids == []
+    assert second.warnings
 
 
 def test_rules_fallback_without_llm(conn):

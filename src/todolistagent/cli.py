@@ -23,7 +23,7 @@ from todolistagent.core.conversations import (
 )
 from todolistagent.core.models import STATUS_LABELS, Priority, Status
 from todolistagent.core.tasks import TaskError, TaskService
-from todolistagent.extraction.service import apply_extraction, extract_conversation
+from todolistagent.extraction.service import apply_run, extract_conversation
 from todolistagent.llm import load_env_file
 from todolistagent.store.db import open_db
 from todolistagent.util import format_datetime, from_db, parse_datetime
@@ -403,6 +403,9 @@ def _run_extraction(
     for warning in run.warnings:
         err_console.print(f"[yellow]提示：[/yellow]{warning}")
 
+    if not run.message_ids:
+        return
+
     if run.proposals:
         table = Table(show_header=True, header_style="bold")
         table.add_column("标题")
@@ -420,15 +423,67 @@ def _run_extraction(
             )
         console.print(table)
 
+    if run.updates:
+        table = Table(show_header=True, header_style="bold", title="任务更新")
+        table.add_column("任务", no_wrap=True)
+        table.add_column("标题")
+        table.add_column("变更")
+        table.add_column("置信度", justify="right")
+        for update in run.updates:
+            row = conn.execute("SELECT title FROM tasks WHERE id = ?", (update.task_id,)).fetchone()
+            table.add_row(
+                update.task_id,
+                escape(row["title"] if row else "-"),
+                escape(_format_fields(update.fields)),
+                f"{update.confidence:.2f}",
+            )
+        console.print(table)
+
     if run.duplicates:
         console.print(f"跳过 {len(run.duplicates)} 条已存在任务。")
-    if not run.proposals:
-        console.print("没有抽取到新任务。")
+
+    if not run.proposals and not run.updates:
+        apply_run(conn, run)
+        console.print(f"已处理 {len(run.message_ids)} 条新消息，没有新任务或更新。")
         return
+
     if not yes:
-        typer.confirm(f"创建这 {len(run.proposals)} 条任务？", abort=True)
-    created = apply_extraction(conn, run.conversation_id, run.proposals)
-    console.print("已创建：" + "，".join(task.id for task in created))
+        typer.confirm(
+            f"创建 {len(run.proposals)} 条任务、更新 {len(run.updates)} 条任务？",
+            abort=True,
+        )
+    result = apply_run(conn, run)
+    for warning in result.warnings:
+        err_console.print(f"[yellow]提示：[/yellow]{warning}")
+    if result.created:
+        console.print("已创建：" + "，".join(task.id for task in result.created))
+    if result.updated:
+        console.print("已更新：" + "，".join(task.id for task in result.updated))
+
+
+_FIELD_LABELS = {
+    "title": "标题",
+    "description": "描述",
+    "due_at": "截止",
+    "priority": "优先级",
+    "assignee": "负责人",
+    "status": "状态",
+}
+
+
+def _format_fields(fields: dict) -> str:
+    parts = []
+    for key, value in fields.items():
+        label = _FIELD_LABELS.get(key, key)
+        if key == "due_at":
+            value = format_datetime(value, date_only_if_midnight=True)
+        elif key == "status":
+            try:
+                value = STATUS_LABELS[Status(value)]
+            except (ValueError, KeyError):
+                pass
+        parts.append(f"{label}={value}")
+    return "，".join(parts)
 
 
 @app.command("conversations")
