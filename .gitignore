@@ -1,0 +1,43 @@
+# 环境变量与密钥
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node（如后续引入前端/工具链）
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 本地数据
+data/
+*.db
+*.sqlite
+*.sqlite3
+
+# 日志与临时文件
+*.log
+tmp/
+.tmp/
+
+# 编辑器与操作系统
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
