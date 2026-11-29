@@ -97,13 +97,14 @@ stateDiagram-v2
 
 **为什么只做增量**：会话可能很长，全量重抽成本高且容易产生漂移；增量 + 已有摘要更稳定。
 
-## 执行会话（一键执行）
+## 执行会话（M4）
 
-1. 用户选择任务执行，创建 `session`（状态 `running`）。
-2. agent 读取任务、来源会话、历史执行记录作为上下文。
-3. 每轮交互写入 `session_messages`，工具调用记录参数与结果摘要。
-4. 结束写 `ended_at`，可选地把结论回写任务（描述、状态），并记录 `task_event`。
-5. 同一任务可再次执行，产生新会话；历史会话只读保留。
+1. `todo run <任务>` 创建 `session`（`running`），把任务、来源会话、最近 5 次执行会话的状态作为上下文。
+2. 首轮让 agent 给出执行计划和第一步；`--once` 只生成一次计划后结束。
+3. 交互模式下逐轮对话，每轮用户与 agent 消息写入 `session_messages`；历史最多带 20 条，避免上下文膨胀。
+4. `:done` 结束会话，写 `ended_at`；可选地把最后结论追加到任务描述、把任务标记完成（需确认）。
+5. LLM 调用失败时会话标记 `failed`，已写入的消息保留，便于排查。
+6. 同一任务可再次执行，产生新会话；历史会话只读保留，可用 `todo sessions` / `todo session` 回看。
 
 ## 任务抽取（M2）
 
@@ -135,20 +136,22 @@ src/todolistagent/
 │   ├── models.py       # 领域对象与状态机
 │   ├── tasks.py        # 任务 CRUD、字段合并、锁定、来源关联
 │   ├── events.py       # 事件日志
-│   └── conversations.py
+│   ├── conversations.py
+│   └── sessions.py     # 执行会话与交互记录
 ├── channels/
 │   ├── base.py         # 适配器接口：fetch / normalize
 │   └── generic.py      # 通用文本导入（MVP）
 ├── extraction/
-│   ├── models.py       # ExtractedTask / ExtractionRun
+│   ├── models.py       # ExtractedTask / TaskUpdate / ExtractionRun
 │   ├── prompt.py       # 提示词构造
 │   ├── llm_extractor.py
 │   ├── rules.py        # 规则兜底（关键词 + 日期解析）
 │   └── service.py      # 引擎选择、校验、去重、落库
-├── store/
-│   ├── db.py
-│   └── schema.sql
-└── agent/              # M4 规划：执行会话
+├── agent/
+│   └── runner.py       # 执行会话循环与结论写回
+└── store/
+    ├── db.py
+    └── schema.sql
 ```
 
 ## 安全与隐私

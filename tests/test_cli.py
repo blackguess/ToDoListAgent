@@ -87,6 +87,33 @@ def test_delete_requires_confirmation(workdir):
     assert "要删除的任务" not in invoke(workdir, "list").output
 
 
+def test_sessions_view(workdir):
+    invoke(workdir, "add", "会话任务")
+    task_id = _first_task_id(workdir)
+
+    from todolistagent.core.sessions import SessionService
+    from todolistagent.store.db import open_db
+
+    conn = open_db(workdir / "tasks.db")
+    try:
+        service = SessionService(conn)
+        session = service.create(task_id)
+        service.add_message(session.id, "user", "开始")
+        service.add_message(session.id, "assistant", "第一步：准备材料")
+        service.end(session.id)
+        session_id = session.id
+    finally:
+        conn.close()
+
+    result = invoke(workdir, "sessions", task_id)
+    assert result.exit_code == 0, result.output
+    assert "completed" in result.output
+
+    result = invoke(workdir, "session", session_id)
+    assert result.exit_code == 0, result.output
+    assert "第一步：准备材料" in result.output
+
+
 def _first_task_id(workdir) -> str:
     from todolistagent.store.db import open_db
 

@@ -2,7 +2,7 @@
 
 自动从不同渠道收集、整理任务的个人任务智能体。
 
-> 当前状态：M3 增量更新已可用——同一会话重新导入后只处理新消息，已有关联任务会自动更新，人工改过的字段不会被覆盖；下一步 M4 执行会话。
+> 当前状态：M4 执行会话已可用——`todo run` 一键调用 agent 推进任务，交互过程全程记录，同一任务可多次执行；下一步 M5 渠道与移动端。
 
 ## 目标
 
@@ -70,7 +70,7 @@ flowchart LR
 - **M1 本地核心**：任务模型、SQLite 存储、CLI 增删改查、状态流转、事件日志、通用文本导入（已完成）。
 - **M2 会话抽取**：DeepSeek LLM 抽取 + 规则兜底，任务关联来源会话，重复抽取幂等（已完成）。
 - **M3 增量更新**：只处理新消息，已有任务按新内容更新，尊重人工锁定并写入事件日志（已完成）。
-- **M4 执行会话**：一键执行任务，支持同一任务多个执行会话与交互记录。
+- **M4 执行会话**：`todo run` 一键调用 agent，多轮交互记录、同一任务多次执行（已完成）。
 - **M5 渠道与移动端**：微信自动接入（视合规路线）、邮件等渠道，手机端管理。
 
 ## 快速开始
@@ -105,6 +105,15 @@ uv run todo extract <会话ID>
 
 同一会话追加消息后，用相同的 `--external-id` 重新导入，再执行 `extract`：只处理新消息，已有任务按新内容更新；人工编辑过的字段会被锁定，不会被自动覆盖，每次更新都写入事件日志。
 
+调用 agent 执行任务（交互中输入 `:done` 结束，结束时可选写回任务描述或标记完成）：
+
+```powershell
+uv run todo run <任务ID>
+uv run todo run <任务ID> --once   # 只生成一次执行计划
+uv run todo sessions <任务ID>     # 查看该任务的全部执行会话
+uv run todo session <会话ID>      # 回看某次交互记录
+```
+
 常用命令：
 
 | 命令 | 说明 |
@@ -117,6 +126,8 @@ uv run todo extract <会话ID>
 | `todo delete <ID> [--yes]` | 软删除 |
 | `todo import <文件> [--extract] [--engine ...]` | 导入文本会话，可选立即抽取 |
 | `todo extract <会话ID> [--engine auto\|llm\|rules] [--yes]` | 从会话抽取任务 |
+| `todo run <任务ID> [--once]` | 启动执行会话，调用 agent 推进任务 |
+| `todo sessions <任务ID>` / `session <会话ID>` | 查看执行会话与交互记录 |
 | `todo conversations` / `conversation <ID>` | 查看来源会话 |
 
 默认数据库为 `data/tasks.db`，可用 `--db` 或环境变量 `TODOLIST_DB_PATH` 覆盖。

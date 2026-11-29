@@ -68,7 +68,7 @@ def chat_json(
     temperature: float = 0.0,
     max_tokens: int = 2500,
 ) -> dict:
-    """调用 chat/completions，返回解析后的 JSON 对象。"""
+    """调用 chat/completions，要求返回 JSON 对象。"""
     payload = {
         "model": settings.model,
         "messages": messages,
@@ -76,6 +76,38 @@ def chat_json(
         "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
     }
+    data = _post_chat(settings, payload)
+    content = _message_content(data)
+    return _parse_json_content(content)
+
+
+def chat_text(
+    settings: LLMSettings,
+    messages: list[dict],
+    *,
+    temperature: float = 0.3,
+    max_tokens: int = 1500,
+) -> str:
+    """普通对话，返回文本。"""
+    payload = {
+        "model": settings.model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    data = _post_chat(settings, payload)
+    return _message_content(data)
+
+
+def _message_content(data: dict) -> str:
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMError(f"LLM 响应格式异常：{exc}") from exc
+    return (content or "").strip()
+
+
+def _post_chat(settings: LLMSettings, payload: dict) -> dict:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     url = settings.base_url.rstrip("/") + "/chat/completions"
     headers = {
@@ -88,9 +120,7 @@ def chat_json(
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=settings.timeout) as response:
-                data = json.loads(response.read().decode("utf-8"))
-            content = data["choices"][0]["message"]["content"]
-            return _parse_json_content(content)
+                return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", "replace")[:300]
             last_error = LLMError(f"LLM 请求失败（HTTP {exc.code}）：{detail}")
@@ -102,8 +132,8 @@ def chat_json(
             if attempt == 0:
                 time.sleep(2)
                 continue
-        except (KeyError, IndexError, json.JSONDecodeError) as exc:
-            raise LLMError(f"LLM 响应格式异常：{exc}") from exc
+        except json.JSONDecodeError as exc:
+            raise LLMError(f"LLM 响应不是合法 JSON：{exc}") from exc
 
     raise last_error or LLMError("LLM 请求失败")
 

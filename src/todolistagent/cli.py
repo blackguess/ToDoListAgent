@@ -13,6 +13,12 @@ from rich.markup import escape
 from rich.table import Table
 
 from todolistagent import __version__
+from todolistagent.agent.runner import (
+    AgentError,
+    continue_session,
+    session_summary,
+    start_session,
+)
 from todolistagent.channels.generic import import_text_file
 from todolistagent.config import resolve_db_path
 from todolistagent.core.conversations import (
@@ -22,9 +28,10 @@ from todolistagent.core.conversations import (
     messages_for,
 )
 from todolistagent.core.models import STATUS_LABELS, Priority, Status
+from todolistagent.core.sessions import SessionService
 from todolistagent.core.tasks import TaskError, TaskService
 from todolistagent.extraction.service import apply_run, extract_conversation
-from todolistagent.llm import load_env_file
+from todolistagent.llm import load_env_file, settings_from_env
 from todolistagent.store.db import open_db
 from todolistagent.util import format_datetime, from_db, parse_datetime
 
@@ -484,6 +491,120 @@ def _format_fields(fields: dict) -> str:
                 pass
         parts.append(f"{label}={value}")
     return "，".join(parts)
+
+
+@app.command("run")
+def run_cmd(
+    ctx: typer.Context,
+    task_ref: str = typer.Argument(..., help="任务 ID 或唯一前缀"),
+    once: bool = typer.Option(False, "--once", help="只生成一次执行计划，不进入交互"),
+    title: str | None = typer.Option(None, "--title", help="会话标题"),
+) -> None:
+    """启动执行会话，调用 agent 推进任务；交互中输入 :done 结束。"""
+    with _errors(), _connection(ctx) as conn:
+        settings = settings_from_env()
+        if settings is None:
+            raise AgentError("未配置 DEEPSEEK_API_KEY，无法启动执行会话")
+        session, reply = start_session(conn, task_ref, settings, title=title)
+        console.print(f"[bold]{session.id}[/bold]  {escape(session.title)}")
+        console.print(escape(reply))
+        if once:
+            SessionService(conn).end(session.id)
+            console.print(f"会话已结束：{session.id}")
+            return
+        console.print("[dim]输入 :done 结束会话[/dim]")
+        while True:
+            try:
+                text = typer.prompt("你", default="", show_default=False).strip()
+            except (KeyboardInterrupt, EOFError):
+                SessionService(conn).end(session.id, status="aborted")
+                console.print("\n会话已中止。")
+                return
+            if not text:
+                continue
+            if text in {":done", ":q", "退出"}:
+                break
+            reply = continue_session(conn, session.id, text, settings)
+            console.print(escape(reply))
+        SessionService(conn).end(session.id)
+        console.print(f"会话已结束：{session.id}")
+        _offer_writeback(conn, session)
+
+
+def _offer_writeback(conn: sqlite3.Connection, session) -> None:
+    task = TaskService(conn).resolve(session.task_id)
+    summary = session_summary(conn, session)
+    if not summary:
+        return
+    if typer.confirm("把最后一条结论追加到任务描述？", default=False):
+        description = f"{task.description}\n\n{summary}".strip() if task.description else summary
+        TaskService(conn).update(task.id, {"description": description}, actor="agent")
+        console.print("已写入任务描述。")
+    if task.status is not Status.DONE and typer.confirm("把任务标记为已完成？", default=False):
+        TaskService(conn).set_status(task.id, Status.DONE, actor="user")
+        console.print("任务已标记完成。")
+
+
+@app.command("sessions")
+def sessions_cmd(
+    ctx: typer.Context,
+    task_ref: str = typer.Argument(..., help="任务 ID 或唯一前缀"),
+) -> None:
+    """列出某个任务的执行会话。"""
+    with _errors(), _connection(ctx) as conn:
+        task = TaskService(conn).resolve(task_ref)
+        items = SessionService(conn).list_for_task(task.id)
+    if not items:
+        console.print("这个任务还没有执行会话。用 `todo run <ID>` 启动。")
+        return
+    table = Table(show_header=True, header_style="bold")
+    table.add_column("会话", style="dim", no_wrap=True)
+    table.add_column("状态", no_wrap=True)
+    table.add_column("消息数", justify="right")
+    table.add_column("标题")
+    table.add_column("开始", no_wrap=True)
+    for item in items:
+        table.add_row(
+            item.id,
+            item.status,
+            str(item.message_count),
+            escape(item.title),
+            format_datetime(item.started_at),
+        )
+    console.print(table)
+
+
+@app.command("session")
+def session_cmd(
+    ctx: typer.Context,
+    session_ref: str = typer.Argument(..., help="会话 ID 或唯一前缀"),
+    limit: int = typer.Option(100, "--limit", help="最多显示多少条消息"),
+    show_system: bool = typer.Option(False, "--system", help="显示系统提示词"),
+) -> None:
+    """查看执行会话的交互记录。"""
+    with _errors(), _connection(ctx) as conn:
+        service = SessionService(conn)
+        session = service.get(session_ref)
+        messages = service.messages(session.id)
+    console.print(
+        f"[bold]{session.id}[/bold]  {escape(session.title)}  "
+        f"{session.status}  开始 {format_datetime(session.started_at)}"
+    )
+    labels = {"user": "你", "assistant": "agent", "system": "系统", "tool": "工具"}
+    shown = 0
+    for message in messages:
+        if message.role == "system" and not show_system:
+            continue
+        if shown >= limit:
+            console.print("... 还有更多消息，使用 --limit 查看")
+            break
+        label = labels.get(message.role, message.role)
+        console.print(
+            f"[{format_datetime(message.created_at)}] {label}: {message.content}",
+            markup=False,
+            highlight=False,
+        )
+        shown += 1
 
 
 @app.command("conversations")
